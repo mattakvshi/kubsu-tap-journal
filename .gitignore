@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+*.sqlite3
+.venv/
+__pycache__/
+*.pyc
+package/
+health.txt

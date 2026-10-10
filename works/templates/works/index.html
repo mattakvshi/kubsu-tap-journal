@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Журнал работ</title>
+  <style>
+    body { font: 1rem/1.5 system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1.25rem; color: #1b2620; background: #f7f8f4; }
+    header, article { border-bottom: 1px solid #bec9c1; padding: 0.75rem 0; }
+    button, select { font: inherit; margin: 0.25rem 0; }
+    a { color: #235539; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Журнал работ</h1>
+    {% if user.is_authenticated %}
+      <p>{{ user.username }}</p>
+      <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button>Выйти</button></form>
+    {% else %}
+      <a href="{% url 'login' %}">Войти</a>
+    {% endif %}
+  </header>
+  {% if user.is_authenticated %}
+    {% for work in works %}
+      <article>
+        <h2>{{ work.title }}</h2>
+        <p>{{ work.get_state_display }}{% if work.score %} · {{ work.score }}/5{% endif %}</p>
+        {% if work.state == "draft" and work.owner_id == user.id %}
+          <form method="post" action="{% url 'submit' work.pk %}">{% csrf_token %}<button>На проверку</button></form>
+        {% endif %}
+        {% if work.state == "submitted" and user.is_staff %}
+          <form method="post" action="{% url 'grade' work.pk %}">{% csrf_token %}
+            <label>Оценка <select name="score"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+            <button>Сохранить</button>
+          </form>
+        {% endif %}
+      </article>
+    {% empty %}
+      <p>Работ пока нет.</p>
+    {% endfor %}
+  {% endif %}
+</body>
+</html>
