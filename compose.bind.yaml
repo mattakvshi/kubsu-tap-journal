@@ -1,0 +1,9 @@
+services:
+  web:
+    environment:
+      DJANGO_RELOAD_TEMPLATES: "1"
+    volumes:
+      - type: bind
+        source: ./works/templates
+        target: /app/works/templates
+        read_only: true
