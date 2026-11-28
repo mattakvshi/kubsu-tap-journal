@@ -1,0 +1,72 @@
+stages: [test, package, deploy]
+
+tests:
+  stage: test
+  image: python:3.12-slim-bookworm
+  services:
+    - name: postgres:16-bookworm
+      alias: db
+  variables:
+    PGHOST: db
+    POSTGRES_DB: journal_ci
+    POSTGRES_USER: journal_ci
+    POSTGRES_PASSWORD: ci-ephemeral-database
+  script:
+    - pip install --no-cache-dir -r requirements.txt
+    - python ci/wait-db.py
+    - python manage.py check
+    - python manage.py makemigrations --check --dry-run
+    - python manage.py test -v 2
+
+package:
+  stage: package
+  image: docker:29-cli
+  services:
+    - name: docker:29-dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: /certs
+    DOCKER_CERT_PATH: /certs/client
+    DOCKER_TLS_VERIFY: "1"
+  script:
+    - docker build -t tap-journal:local .
+    - docker save tap-journal:local | gzip > tap-journal.tar.gz
+  artifacts:
+    paths: [tap-journal.tar.gz]
+    expire_in: 3 days
+
+.deploy:
+  stage: deploy
+  image: docker:29-cli
+  services:
+    - name: docker:29-dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: /certs
+    DOCKER_CERT_PATH: /certs/client
+    DOCKER_TLS_VERIFY: "1"
+  needs:
+    - job: package
+      artifacts: true
+  script:
+    - gzip -dc tap-journal.tar.gz | docker load
+    - docker compose -p "$COMPOSE_PROJECT_NAME" --env-file .env.example up --no-build -d --wait --wait-timeout 180
+    - docker compose -p "$COMPOSE_PROJECT_NAME" --env-file .env.example ps
+    - docker compose -p "$COMPOSE_PROJECT_NAME" --env-file .env.example exec -T web python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/healthz/').read().decode().strip())"
+
+staging:
+  extends: .deploy
+  variables:
+    COMPOSE_PROJECT_NAME: journal-staging
+  environment: staging
+
+production-demo:
+  extends: .deploy
+  variables:
+    COMPOSE_PROJECT_NAME: journal-production-demo
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+  environment: production-demo
