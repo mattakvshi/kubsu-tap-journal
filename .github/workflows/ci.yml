@@ -30,7 +30,6 @@ jobs:
           --health-retries 12
     env:
       PGHOST: 127.0.0.1
-      PGPORT: ${{ job.services.postgres.ports[5432] }}
       POSTGRES_DB: journal_ci
       POSTGRES_USER: journal_ci
       POSTGRES_PASSWORD: ci-ephemeral-database
@@ -45,6 +44,8 @@ jobs:
       - name: Установить зависимости
         run: python -m pip install -r requirements.txt
       - name: Проверить настройки, миграции и переходы
+        env:
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
         run: |
           python ci/wait-db.py
           python manage.py check
