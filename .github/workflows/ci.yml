@@ -1,0 +1,138 @@
+name: Проверка и развёртывание «Журнала работ»
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Django и PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_DB: journal_ci
+          POSTGRES_USER: journal_ci
+          POSTGRES_PASSWORD: ci-ephemeral-database
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U journal_ci -d journal_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: ${{ job.services.postgres.ports[5432] }}
+      POSTGRES_DB: journal_ci
+      POSTGRES_USER: journal_ci
+      POSTGRES_PASSWORD: ci-ephemeral-database
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Установить зависимости
+        run: python -m pip install -r requirements.txt
+      - name: Проверить настройки, миграции и переходы
+        run: |
+          python ci/wait-db.py
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py test -v 2
+
+  spin:
+    name: Модель SPIN
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Установить SPIN
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends spin
+      - name: Проверить свойства и контрольный контрпример
+        run: sh model-checking/verify.sh
+
+  package:
+    name: Сборка и упаковка Docker-образа
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Собрать образ и записать контрольную сумму
+        run: |
+          docker build --tag tap-journal:local .
+          mkdir package
+          docker save tap-journal:local | gzip > package/tap-journal.tar.gz
+          cd package
+          sha256sum tap-journal.tar.gz > tap-journal.tar.gz.sha256
+          cat tap-journal.tar.gz.sha256
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: tap-journal-image
+          path: package/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+  deploy:
+    name: Развёртывание / ${{ matrix.stage }}
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - stage: staging
+            port: 17801
+          - stage: production-demo
+            port: 17802
+    env:
+      COMPOSE_PROJECT_NAME: journal-${{ matrix.stage }}
+      WEB_PORT: ${{ matrix.port }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: tap-journal-image
+          path: package
+      - name: Проверить и загрузить архив образа
+        working-directory: package
+        run: |
+          sha256sum -c tap-journal.tar.gz.sha256
+          gzip -dc tap-journal.tar.gz | docker load
+          docker image inspect tap-journal:local --format '{{.Id}}'
+      - name: Развернуть Compose и проверить ответ базы и приложения
+        run: |
+          docker compose --env-file .env.example up --no-build -d --wait --wait-timeout 180
+          docker compose --env-file .env.example ps
+          url="http://127.0.0.1:$WEB_PORT/healthz/"
+          status=$(curl --fail --silent --show-error --write-out '%{http_code}' --output health.txt "$url")
+          test "$status" = 200
+          test "$(cat health.txt)" = ok
+          printf '%s %s HTTP %s, body: %s\n' "$COMPOSE_PROJECT_NAME" "$url" "$status" "$(cat health.txt)"
+      - name: Показать журналы при ошибке
+        if: failure()
+        run: docker compose --env-file .env.example logs --no-color
+      - name: Остановить временный стенд
+        if: always()
+        run: docker compose --env-file .env.example down --volumes
